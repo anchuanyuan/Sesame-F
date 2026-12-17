@@ -59,7 +59,7 @@ jobs:
         run: |
           set -euo pipefail
           APK_SIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
-          APK="app/build/outputs/apk/normal/debug/Sesame-F-Normal-v$VERSION-debug.apk"
+          APK="$(find app/build/outputs/apk -name "*.apk" -type f | head -n 1)"
           if [[ ! -f "$APK" ]]; then
             echo "Missing APK: $APK" >&2
             find app/build/outputs/apk -name "*.apk" >&2 || true
@@ -77,6 +77,6 @@ jobs:
         with:
           name: Sesame-F-Normal-v${{ env.VERSION }}-debug
           path: |
-            app/build/outputs/apk/normal/debug/Sesame-F-Normal-v${{ env.VERSION }}-debug.apk
-            app/build/outputs/apk/normal/debug/Sesame-F-Normal-v${{ env.VERSION }}-debug.apk.sha256
+            app/build/outputs/apk/**/*.apk
+            app/build/outputs/apk/**/*.apk.sha256
           if-no-files-found: error
