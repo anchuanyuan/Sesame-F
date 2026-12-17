@@ -65,6 +65,9 @@ public abstract class ModelTask extends Model {
     /** 执行槽（只限本实例；重载后是新对象，跨实例靠代际令牌在检查点退出）：抢不到即放弃，不用实例锁 */
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    /** 本轮最后一次有日志活动的时刻：看门狗据此判断模块是否静默卡死 */
+    private volatile long lastActivityAt = 0L;
+
     private static final int MODEL_COUNT = Math.max(getModelArray().length, 1);
 
     /**
@@ -97,6 +100,61 @@ public abstract class ModelTask extends Model {
 
     static {
         MAIN_THREAD_POOL.allowCoreThreadTimeOut(true);
+        startSilenceWatchdog();
+    }
+
+    /** 静默看门狗阈值：模块这段时间没有任何 RPC/活动即判定卡死并 interrupt */
+    private static final long SILENCE_TIMEOUT_MS = 10 * 60_000L;
+    /** 看门狗扫描间隔 */
+    private static final long WATCHDOG_SCAN_INTERVAL_MS = 60_000L;
+    /** 正在运行的模型 → 最近活动时刻；看门狗据此判断静默 */
+    private static final Map<ModelTask, Long> ACTIVE_TASKS = new ConcurrentHashMap<>();
+
+    /** 任务线程每次 RPC 完成或打日志时刷新；由 RpcStats.onRpc 等调用 */
+    public static void touchActivity() {
+        ACTIVE_TASKS.computeIfPresent(currentTask(), (k, v) -> System.currentTimeMillis());
+    }
+
+    private static final ThreadLocal<ModelTask> CURRENT_TASK = new ThreadLocal<>();
+
+    private static ModelTask currentTask() {
+        return CURRENT_TASK.get();
+    }
+
+    /**
+     * 静默看门狗守护线程：某个模块「执行开始」后长时间无任何 RPC 活动（典型：宿主链路挂起、
+     * 网络恢复流程静默循环），interrupt 让它走代际退出，避免占住执行槽导致整轮调度停摆。
+     */
+    private static void startSilenceWatchdog() {
+        Thread watchdog = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(WATCHDOG_SCAN_INTERVAL_MS);
+                    long now = System.currentTimeMillis();
+                    for (Map.Entry<ModelTask, Long> e : ACTIVE_TASKS.entrySet()) {
+                        ModelTask task = e.getKey();
+                        long silent = now - e.getValue();
+                        if (silent > SILENCE_TIMEOUT_MS) {
+                            Log.record("⏱看门狗：" + task.getName() + "已静默 "
+                                    + (silent / 60_000L) + " 分钟，强制中断本轮");
+                            Thread t = task.startRun == null ? null : task.startRun.thread;
+                            if (t != null) {
+                                t.interrupt();
+                            }
+                            // 只打断一次：该任务退出后会在 finally 里移除登记
+                            ACTIVE_TASKS.remove(task);
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                } catch (Throwable t) {
+                    Log.printStackTrace("SilenceWatchdog", t);
+                }
+            }
+        }, "Sesame-SilenceWatchdog");
+        watchdog.setDaemon(true);
+        watchdog.start();
     }
 
     private final Map<String, ChildModelTask> childTaskMap = new ConcurrentHashMap<>();
@@ -130,6 +188,10 @@ public abstract class ModelTask extends Model {
             Log.startModuleLogCount();
             Log.resetUnresolved();
             long startAt = System.currentTimeMillis();
+            task.lastActivityAt = startAt;
+            // 登记到静默看门狗：线程 → 本任务，RPC 完成时刷新活动时刻
+            CURRENT_TASK.set(task);
+            ACTIVE_TASKS.put(task, startAt);
             // 耗时埋点：开启本模块 RPC 统计会话（仅计数，不影响请求行为）
             RpcStats.Session rpcSession = RpcStats.begin(task.getName());
             try {
@@ -140,6 +202,11 @@ public abstract class ModelTask extends Model {
                 // 未知错误（含 Error）也只结束本模型本轮，绝不能把错误抛出线程导致后续收尾失真
                 Log.printStackTrace(e);
             } finally {
+                // 注销看门狗登记：无论正常结束、异常还是被看门狗中断
+                if (CURRENT_TASK.get() == task) {
+                    CURRENT_TASK.remove();
+                }
+                ACTIVE_TASKS.remove(task);
                 // 作废期间被静音的错误日志条数一并报告，避免真故障无声丢失
                 int dropped = Log.takeDroppedStaleLogCount();
                 if (dropped > 0) {

@@ -1,5 +1,7 @@
 package io.github.daqinshihuang.sesame.rpc;
 
+import io.github.daqinshihuang.sesame.data.task.ModelTask;
+
 /**
  * 每模块 RPC 耗时埋点（只读测量，不改变任何请求行为）。
  *
@@ -53,5 +55,8 @@ public final class RpcStats {
             s.count++;
             s.costMs += Math.max(0L, costMs);
         }
+        // 看门狗活动源：任务主线程每次 RPC 完成即视为「模块仍在推进」，
+        // 供 ModelTask 的静默看门狗区分「正常慢」与「卡死无产出」
+        ModelTask.touchActivity();
     }
 }

@@ -2631,8 +2631,9 @@ public class ApplicationHook {
             }
             networkRecoveryInProgress = true;
             lastNetworkRecoveryAt = now;
+            long recoveryStart = System.currentTimeMillis();
             try {
-                Log.record("运行中途网络不可达#主动唤醒网络并等待就绪");
+                Log.record("运行中途网络不可达#主动唤醒网络并等待就绪#method=" + method);
                 acquireWifiLock();
                 // 系统状态可能误报已就绪，宿主却已返回 error 48，因此不能只在判未就绪时才唤醒。
                 NetworkUtil.wakeNetwork();
@@ -2640,11 +2641,11 @@ public class ApplicationHook {
                     NetworkUtil.wakeScreen(WAKEUP_NETWORK_WAIT_MS);
                 }
                 if (!awaitNetworkBeforeExec(WAKEUP_NETWORK_WAIT_MS)) {
-                    Log.record("网络仍未就绪，放弃本次重试");
+                    Log.record("网络仍未就绪，放弃本次重试#等待" + (System.currentTimeMillis() - recoveryStart) + "ms#method=" + method);
                     return false;
                 }
                 io.github.daqinshihuang.sesame.util.ServerGuard.clearNetworkCooldown(method);
-                Log.record("网络已恢复，重试请求：" + method);
+                Log.record("网络已恢复，重试请求：" + method + "#耗时" + (System.currentTimeMillis() - recoveryStart) + "ms");
                 return true;
             } finally {
                 networkRecoveryInProgress = false;

@@ -249,6 +249,8 @@ public class NewRpcBridge implements RpcBridge {
                             })
                     );
                     if (!rpcEntity.getHasResult()) {
+                        // 30 秒超时仍无回调：打日志便于定位卡住模块的接口，不再静默
+                        Log.record("RPC 无响应#method=" + method + "#attempt=" + count + "/" + tryCount);
                         return null;
                     }
                     if (!rpcEntity.getHasError()) {
@@ -266,6 +268,12 @@ public class NewRpcBridge implements RpcBridge {
                                 }
                             }
                             return null;
+                        }
+                        // 网络不可用（error 13/46/48 等，errorNo=3）：宿主链路未通，重试也是同样结果，
+                        // 且上层会走网络恢复流程。快速失败返回，不让一次 RPC 卡住任务线程数分钟。
+                        if ("3".equals((String) XHelpers.callMethod(rpcEntity.getResponseObject(), "optString", "errorNo", ""))) {
+                            Log.record("RPC 网络不可用，快速失败#method=" + method + "#error=" + errorCode);
+                            return rpcEntity;
                         }
                         return rpcEntity;
                     } catch (Exception e) {
@@ -386,6 +394,8 @@ public class NewRpcBridge implements RpcBridge {
                         }
                     }
                     if (!rpcEntity.getHasResult()) {
+                        // 30 秒超时仍无回调：打日志便于定位卡住模块的接口，不再静默
+                        Log.record("RPC 无响应#method=" + method + "#attempt=" + count + "/" + tryCount);
                         return null;
                     }
                     if (!rpcEntity.getHasError()) {
@@ -403,6 +413,12 @@ public class NewRpcBridge implements RpcBridge {
                                 }
                             }
                             return null;
+                        }
+                        // 网络不可用（error 13/46/48 等，errorNo=3）：宿主链路未通，重试也是同样结果，
+                        // 且上层会走网络恢复流程。快速失败返回，不让一次 RPC 卡住任务线程数分钟。
+                        if ("3".equals((String) XHelpers.callMethod(rpcEntity.getResponseObject(), "optString", "errorNo", ""))) {
+                            Log.record("RPC 网络不可用，快速失败#method=" + method + "#error=" + errorCode);
+                            return rpcEntity;
                         }
                         return rpcEntity;
                     } catch (Exception e) {
