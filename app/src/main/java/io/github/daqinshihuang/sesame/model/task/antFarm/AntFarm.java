@@ -1117,7 +1117,9 @@ public class AntFarm extends ModelTask {
         try {
             for (Animal animal : animals) {
                 // NPC 是雇主自己雇来的，不属于该遣返的偷吃小鸡
-                if (AnimalInteractStatus.STEALING.name().equals(animal.animalInteractStatus) && !SubAnimalType.GUEST.name().equals(animal.subAnimalType) && !SubAnimalType.WORK.name().equals(animal.subAnimalType) && !isNpcAnimal(animal)) {
+                // GUEST 过去一并排除，但 STEALING 状态的 GUEST 就是来偷吃饲料的客人鸡，
+                // 白占一个"可雇佣"名额：不赶走它，自己就永远雇不满第二只打工鸡。
+                if (AnimalInteractStatus.STEALING.name().equals(animal.animalInteractStatus) && !SubAnimalType.WORK.name().equals(animal.subAnimalType) && !isNpcAnimal(animal)) {
                     // 赶鸡
                     String user = AntFarmRpcCall.farmId2UserId(animal.masterFarmId);
                     boolean isSendBackAnimal = sendBackAnimalList.getValue().contains(user);
@@ -4361,6 +4363,26 @@ public class AntFarm extends ModelTask {
         return true;
     }
 
+    /**
+     * 农场里每只动物的来源与状态，一行串起来。
+     * <p>「说满了、可界面上只看到一只外来鸡」这类争议靠它定位：能直接看出那 3 只分别是自家还是外来。
+     */
+    private String describeAnimals() {
+        if (animals == null || animals.length == 0) {
+            return "(无动物)";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Animal a : animals) {
+            boolean mine = a.masterFarmId != null && a.masterFarmId.equals(ownerFarmId);
+            sb.append(mine ? "自家" : "外来")
+                    .append(':').append(a.subAnimalType)
+                    .append('/').append(a.animalFeedStatus)
+                    .append('/').append(a.animalInteractStatus)
+                    .append(' ');
+        }
+        return sb.toString().trim();
+    }
+
     /* 雇佣好友小鸡 */
     private void hireAnimal() {
         try {
@@ -4382,6 +4404,8 @@ public class AntFarm extends ModelTask {
             }
             int count = 3 - animals.length;
             if (count <= 0) {
+                // 每轮明细进运行日志：判断「说满了但界面上只看到一只」时，需要知道这 3 只分别是谁
+                Log.i(TAG, "雇佣小鸡跳过：农场已满 " + animals.length + "/3 " + describeAnimals());
                 // 满员同样每轮都会命中，每天提示一次，避免一天几十轮把日志刷满
                 if (!Status.hasFlagToday(FLAG_HIRE_SKIP_FULL)) {
                     Status.flagToday(FLAG_HIRE_SKIP_FULL);
