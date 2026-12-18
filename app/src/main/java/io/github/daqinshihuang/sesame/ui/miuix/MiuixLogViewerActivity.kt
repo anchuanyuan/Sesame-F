@@ -74,20 +74,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.daqinshihuang.sesame.util.FileUtil
@@ -557,9 +553,6 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
     // firstVisibleItemIndex==0 表示人停在底部。用户手动向上翻看历史时（不在底部 /
     // 正在滑动）暂停跟随，回到底部后自动恢复，无需设置开关。
     val autoFollow = true
-    // 滚轮拖动期间跳过玻璃头录制：scrollToItem 瞬时跳转不触发 isScrollInProgress，
-    // 若仍每帧 record 整表会卡顿
-    var quickScrolling by remember { mutableStateOf(false) }
     val atBottom by remember {
         derivedStateOf {
             // reverseLayout 下索引 0 即最新一条（底部）。按轮模式下单轮卡片可能占满整屏，
@@ -656,13 +649,11 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
         filteredEntries.asReversed()
     }
 
-    // 沉浸式液玻头：顶栏 + 搜索作为一层磨砂玻璃覆盖在列表之上，
-    // 列表滚动时内容从玻璃下方穿过。列表单独录制到 logBackdrop 供玻璃头采样，
-    // 玻璃头自身不被录制，避免采样到自己。
+    // 顶部（标题 + 搜索 + 分类条）作为不透明顶栏覆盖在列表之上。
+    // 不再录制列表给顶栏做磨砂背景：本机（Android 16）实测 GraphicsLayer + RenderEffect
+    // 的模糊层整层不渲染，顶栏只剩很低的透明度，滑动时日志文字会直接透到标题和分类条
+    // 上面。改成不透明表面色后，列表从其下方穿过时被完整遮住，也不会再每帧整表录制。
     val density = LocalDensity.current
-    LaunchedEffect(context) { LiquidGlass.ensureLoaded(context) }
-    val glassActive = LiquidGlass.effectiveLevel != GlassLevel.OFF
-    val logBackdrop = rememberGraphicsLayer()
     var headerPx by remember { mutableIntStateOf(0) }
     val headerDp = with(density) { headerPx.toDp() }
     // standalone 模式由组件自己处理底部系统导航栏 inset；embedded 由外层 bottomInset 负责
@@ -677,28 +668,8 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            // ── 底层：可滚动内容（录制供玻璃头采样），顶部预留 headerDp ──
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        // 滚动/甩动期间跳过重录整表到图形层：每帧 record 整个可滚动列表是
-                        // 滑动卡顿的主因（2.9.0 之前无玻璃头录制故更顺）。滚动中直接画内容，
-                        // 玻璃头采样停留在滚动前的画面；手指抬起、滚动结束后下一帧自动重录刷新。
-                        if (glassActive && !listState.isScrollInProgress && !quickScrolling) {
-                            logBackdrop.record(
-                                density = this@drawWithContent,
-                                layoutDirection = layoutDirection,
-                                size = IntSize(size.width.toInt(), size.height.toInt())
-                            ) {
-                                this@drawWithContent.drawContent()
-                            }
-                            drawLayer(logBackdrop)
-                        } else {
-                            drawContent()
-                        }
-                    }
-            ) {
+            // ── 底层：可滚动内容，顶部预留 headerDp ──
+            Box(Modifier.fillMaxSize()) {
                 // ── 日志列表 ────────────────────────────────────────────
                 if (filteredEntries.isEmpty()) {
                     Box(
@@ -721,9 +692,9 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
                         reverseLayout = true,
                         modifier = Modifier.fillMaxSize().padding(start = 0.dp, end = 4.dp),
                         verticalArrangement = Arrangement.Top,
-                        // reverseLayout 会交换内容起点/终点的 padding：top 对应列表起点（屏幕底部），
-                        // bottom 对应列表终点（屏幕顶部）。按物理方向填反会导致正文穿到玻璃头下面。
-                        contentPadding = PaddingValues(top = listBottomPad, bottom = 8.dp + headerDp)
+                        // 实测 reverseLayout 下 contentPadding.top 仍是屏幕顶部、bottom 仍是屏幕底部：
+                        // 之前填反了，底部多出一截顶栏高度、顶部没给顶栏留位（正文直接穿到顶栏下面）。
+                        contentPadding = PaddingValues(top = 8.dp + headerDp, bottom = listBottomPad)
                     ) {
                         itemsIndexed(
                             displayList,
@@ -763,7 +734,6 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
                 LogQuickScrollbar(
                     listState = listState,
                     itemCount = displayList.size,
-                    onScrollingChanged = { quickScrolling = it },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(top = headerDp + 8.dp, bottom = listBottomPad, end = 3.dp)
@@ -771,9 +741,9 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
                         .fillMaxHeight()
                 )
             }
-            // ── 上层：沉浸式玻璃头（顶栏 + 分类条 + 条数 + 搜索）──
+            // ── 上层：不透明顶栏（顶栏 + 分类条 + 条数 + 搜索）──
             GlassSurface(
-                backdrop = if (glassActive) logBackdrop else null,
+                backdrop = null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
@@ -1143,7 +1113,7 @@ fun LogEntryCard(entry: LogEntry) {
 
 /** 右侧快速滑动滚轮：点击/拖动快速跳转日志位置。 */
 @Composable
-private fun LogQuickScrollbar(listState: LazyListState, itemCount: Int, onScrollingChanged: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+private fun LogQuickScrollbar(listState: LazyListState, itemCount: Int, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var trackHeightPx by remember { mutableIntStateOf(0) }
     Box(
@@ -1158,15 +1128,14 @@ private fun LogQuickScrollbar(listState: LazyListState, itemCount: Int, onScroll
                 }
                 detectDragGestures(
                     onDragStart = { offset ->
-                        onScrollingChanged(true)
                         scope.launch { scrollTo(offset.y) }
                     },
                     onDrag = { change, _ ->
                         change.consume()
                         scope.launch { scrollTo(change.position.y) }
                     },
-                    onDragEnd = { onScrollingChanged(false) },
-                    onDragCancel = { onScrollingChanged(false) }
+                    onDragEnd = { },
+                    onDragCancel = { }
                 )
             }
     ) {

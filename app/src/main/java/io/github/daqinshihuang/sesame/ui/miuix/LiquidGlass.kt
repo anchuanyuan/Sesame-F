@@ -554,8 +554,10 @@ fun GlassSurface(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        glassBase.copy(alpha = if (glass) 0.32f else 0.97f),
-                        glassBase.copy(alpha = if (glass) 0.44f else 0.97f)
+                        // 不做玻璃采样时用完全不透明表面色：0.97 仍会让列表文字透出 3%，
+                        // 在日志页顶栏上表现为标题/分类条后面有淡淡的重影
+                        glassBase.copy(alpha = if (glass) 0.32f else 1f),
+                        glassBase.copy(alpha = if (glass) 0.44f else 1f)
                     )
                 )
             )
