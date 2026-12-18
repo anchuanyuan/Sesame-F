@@ -145,6 +145,7 @@ public class NewRpcBridge implements RpcBridge {
             return replay;
         }
         if (ApplicationHook.isOffline()) {
+            Log.record("⏸离线态跳过RPC(raw)#method=" + method);
             return null;
         }
         final String[] result = new String[1];
@@ -207,6 +208,9 @@ public class NewRpcBridge implements RpcBridge {
             return rpcEntity;
         }
         if (ApplicationHook.isOffline()) {
+            // 离线态短路：返回 null 会让调用方 new JSONObject(null) 抛 NPE 并静默退出，
+            // 现象是「模块秒完成但什么都没做」。必须留日志，否则无法区分「真没任务」和「全被短路」。
+            Log.record("⏸离线态跳过RPC#method=" + method);
             return null;
         }
         int id = rpcEntity.hashCode();
