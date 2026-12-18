@@ -48,6 +48,8 @@
            io.github.daqinshihuang.sesame.util.Status$*,
            io.github.daqinshihuang.sesame.util.Statistics,
            io.github.daqinshihuang.sesame.util.Statistics$*,
+           io.github.daqinshihuang.sesame.dingtalk.DdStatistics,
+           io.github.daqinshihuang.sesame.dingtalk.DdStatistics$*,
            io.github.daqinshihuang.sesame.data.ConfigV2,
            io.github.daqinshihuang.sesame.data.ConfigPreload,
            io.github.daqinshihuang.sesame.data.AppConfig,

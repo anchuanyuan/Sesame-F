@@ -1741,10 +1741,11 @@ public class AntOrchard extends ModelTask {
                 for (PlantScene scene : PlantScene.getEntries()) {
                     if (enableSceneList.contains(scene.name()) && spreadCfgSceneList.contains(scene.name()) && targetSpreadTimes() > 0) {
                         anySceneQualified = true;
-                        // 切换场景
+                        // 切换场景。新版支付宝上该接口可能已下线（400000040），
+                        // 若账号当前本就停在该场景，不切也能施肥；继续走后面的查询，
+                        // 场景不对时 canSpreadManure 会自行返回 false，不会误施肥。
                         if (!switchPlantScene(scene)) {
-                            Log.record("农场施肥⏭️切换场景失败[" + scene.name() + "]");
-                            continue;
+                            Log.i(TAG, "农场施肥⏭️切换场景失败[" + scene.name() + "]，先按当前场景尝试");
                         }
                         // 检查是否可施肥
                         if (!canSpreadManure(scene)) {

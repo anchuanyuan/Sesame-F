@@ -558,7 +558,8 @@ fun MainScreen(activity: MiuixMainActivity) {
     // 卡片不能消费自己所在的 LayerBackdrop（自采样会被官方跳过）；
     // 页面本身是纯色底，用独立采样层提供同样的真实模糊/折射采样源。
     val cardBackdrop = rememberLayerBackdrop(backgroundColor = pageBackground)
-    val useGlassBackdrop = floatingNav && LiquidGlass.effectiveLevel != GlassLevel.OFF && LiquidGlass.supported
+    val useGlassBackdrop = floatingNav && LiquidGlass.effectiveLevel != GlassLevel.OFF
+            && LiquidGlass.realGlassSupported
 
     Scaffold(
         bottomBar = {
@@ -1625,11 +1626,6 @@ fun SettingsTab(activity: MiuixMainActivity) {
         ArrowPreference(
             title = "扩展功能",
             onClick = { context.startActivity(Intent(context, MiuixExtensionsActivity::class.java)) }
-        )
-        ArrowPreference(
-            title = "配置云备份",
-            summary = "WebDAV 每日自动备份任务配置、能量统计、趋势历史到自己的网盘",
-            onClick = { context.startActivity(Intent(context, MiuixCloudBackupActivity::class.java)) }
         )
         ArrowPreference(
             title = "日志开关",

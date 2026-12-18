@@ -38,6 +38,14 @@ public class FileUtil {
     private static volatile boolean sharedStorageChecked = false;
     /** 宿主私有目录下的同名子目录，只放凭据类文件（令牌等），共享目录的替代 */
     private static volatile File privateDirectoryFile;
+    /** 当前进程是否为注入在宿主（支付宝）里的进程：日志写入端据此分流 */
+    private static volatile Boolean hostProcess;
+    /** 宿主进程里共享目录是否可写（懒探测一次）；不可写时日志改写宿主内部私有目录 */
+    private static volatile Boolean hostSharedLogWritable;
+    /** 本进程日志目录：首次算出后固定，不再随配置目录降级/恢复而变 */
+    private static volatile File logDirectoryFixed;
+    /** 日志目录是否在宿主私有目录（按当初的选择记录，供 /logs/list 告知模块 App） */
+    private static volatile boolean logDirectoryPrivate;
     /** UI 进程没有 UserIdMap.currentUid，用最近一次 ConfigV2.load 的账号定位其数据目录。 */
     private static volatile String lastConfigUserId;
     private static File cityCodeFile;
@@ -411,7 +419,27 @@ public class FileUtil {
     }
     
     private static File getLogDirectoryFile() {
-        File logDir = new File(MAIN_DIRECTORY_FILE, "log");
+        // 本进程的日志目录一旦定下就不再改：Log 的 FilePrinter 是静态构造的，改字段只会让
+        // 「服务器读的目录」和「写入端实际写的目录」分叉，反而更难排查
+        File fixed = logDirectoryFixed;
+        if (fixed != null) {
+            return fixed;
+        }
+        File logDir = null;
+        boolean privateDir = false;
+        // 宿主进程 + 共享目录不可写：日志改到宿主内部私有目录（files/sesame-F/log）。
+        // 模块 App 读不到那里，日志页经 ModuleHttpServer 的 /logs/* 增量拉取后合并展示。
+        if (isHostProcess() && !isHostSharedLogWritable()) {
+            File privateLog = getHostPrivateLogDirectoryFile();
+            // 私有目录都建不出来就退回共享目录：宁可维持原来的坏状态，也不要凭空丢日志
+            if (privateLog != null && (privateLog.isDirectory() || privateLog.mkdirs() || privateLog.isDirectory())) {
+                logDir = privateLog;
+                privateDir = true;
+            }
+        }
+        if (logDir == null) {
+            logDir = new File(MAIN_DIRECTORY_FILE, "log");
+        }
         if (logDir.exists()) {
             if (logDir.isFile()) {
                 logDir.delete();
@@ -421,7 +449,97 @@ public class FileUtil {
         else {
             logDir.mkdirs();
         }
+        logDirectoryPrivate = privateDir;
+        logDirectoryFixed = logDir;
         return logDir;
+    }
+
+    /** 当前进程是否注入在宿主里：模块 App 进程创建的是自己的 Application，不是宿主进程 */
+    public static boolean isHostProcess() {
+        Boolean cached = hostProcess;
+        if (cached == null) {
+            cached = currentProcessName().startsWith(ClassUtil.PACKAGE_NAME);
+            hostProcess = cached;
+        }
+        return cached;
+    }
+
+    /** 当前进程名；读不到时返回空串（按「模块 App 进程」处理，日志仍写共享目录） */
+    private static String currentProcessName() {
+        try {
+            byte[] raw = Files.readAllBytes(java.nio.file.Paths.get("/proc/self/cmdline"));
+            int end = 0;
+            while (end < raw.length && raw[end] != 0) {
+                end++;
+            }
+            return new String(raw, 0, end, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 宿主进程里共享目录是否可写，只探测一次。
+     * <p>在 Log 的静态打印机构造之前就要有结果，否则降级发生在日志打印器建好之后，
+     * 本次进程的日志仍会写进不可用目录（表现为一堆 0 字节文件）。initSharedStorage
+     * 探测后会把结果写回这里，避免恢复可用后仍沿用旧结论。
+     */
+    private static boolean isHostSharedLogWritable() {
+        Boolean cached = hostSharedLogWritable;
+        if (cached == null) {
+            cached = canWriteQuietly(getMainDirectoryFile());
+            hostSharedLogWritable = cached;
+        }
+        return cached;
+    }
+
+    /**
+     * 不写日志的可写性探测。
+     * <p>{@link #probeWritable} 失败时会调 Log，而本方法在 FileUtil 类初始化阶段被调用，
+     * 此时 LOG_DIRECTORY_FILE 还没赋值：一旦触发 Log 的静态初始化就会拿到 null 而整类报废。
+     * 这里只做「建 → 写 → 删」，任何异常都只返回 false。
+     */
+    private static boolean canWriteQuietly(File dir) {
+        File probe = null;
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+                return false;
+            }
+            probe = new File(dir, ".write_probe");
+            probe.delete();
+            if (!probe.createNewFile()) {
+                return false;
+            }
+            try (FileOutputStream out = new FileOutputStream(probe)) {
+                out.write(new byte[]{'o', 'k'});
+                out.flush();
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (probe != null && probe.exists()) {
+                probe.delete();
+            }
+        }
+    }
+
+    /** 宿主内部私有目录下的日志目录；路径推不出来时返回 null（退回共享目录） */
+    private static File getHostPrivateLogDirectoryFile() {
+        try {
+            int userId = android.os.Process.myUid() / 100000;
+            File files = new File("/data/user/" + userId + File.separator + ClassUtil.PACKAGE_NAME + File.separator + "files");
+            return new File(new File(files, CONFIG_DIRECTORY_NAME), "log");
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 宿主日志是否已改写到私有目录（模块 App 需要经本地 HTTP 拉取才能看到） */
+    public static boolean isLogDirectoryPrivate() {
+        // 记录的是「当初为什么选这个目录」，而不是再拿路径去比：降级时主目录也可能落在
+        // 宿主自己的 files/sesame-F，路径比较会把「私有」误判成「共享」
+        return logDirectoryPrivate;
     }
     
     /** 模块（支付宝侧）日志目录：供钉钉侧读取 energy.log 做能量对账 */
@@ -560,9 +678,14 @@ public class FileUtil {
                 return;
             }
             sharedStorageChecked = true;
-            // 始终探测「真正的共享目录」：本进程可能已经因为上次降级而用着私有目录
+            // 始终探测「真正的共享目录」：本进程可能已经因为上次降级而用着私有目录。
+            // 日志目录在类初始化时已经探测过一次，这里直接复用结论，避免开机时重复写盘
             File shared = getMainDirectoryFile();
-            String reason = probeWritable(shared);
+            Boolean known = hostSharedLogWritable;
+            String reason = known == null
+                    ? probeWritable(shared)
+                    : (known ? null : "共享目录不可写");
+            hostSharedLogWritable = reason == null;
             if (reason == null) {
                 // 共享目录恢复可用：清掉降级标记；本进程若是从标记的私有目录起步，这里切回去
                 deleteFallbackMarker();
@@ -578,6 +701,7 @@ public class FileUtil {
             // 部分 ROM 的 Environment 路径带不可见字符，先用 Context 推出规范路径再试一次
             File canonical = canonicalSharedDirectory(context);
             if (canonical != null && !canonical.equals(shared) && probeWritable(canonical) == null) {
+                hostSharedLogWritable = true;
                 useDirectory(canonical);
                 sharedStorageUsable = true;
                 Log.record("共享目录已改用规范路径：" + canonical);
@@ -608,6 +732,7 @@ public class FileUtil {
                 Log.error("私有目录也不可写，配置与日志将无法保存");
                 return;
             }
+            hostSharedLogWritable = false;
             useDirectory(fallback);
             sharedStorageUsable = false;
             writeFallbackMarker(fallback);

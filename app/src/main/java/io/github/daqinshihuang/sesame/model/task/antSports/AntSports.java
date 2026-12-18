@@ -204,8 +204,9 @@ public class AntSports extends ModelTask {
                             Log.i("同步步数🏃🏻‍♂️[" + step + "步]");
                             Status.flagToday("sport::syncStepPush");
                         } else {
-                            Log.record("同步运动步数失败:" + step);
-                            Status.flagToday("sport::syncStepPush");
+                            // 凌晨推送常被宿主拒绝（MTOP 基座未就绪），不要因此把当天标记为完成，
+                            // 否则一整天都不会再补推；留到下一轮重试。
+                            Log.record("同步运动步数失败:" + step + "，下一轮重试");
                         }
                     }
                 }));

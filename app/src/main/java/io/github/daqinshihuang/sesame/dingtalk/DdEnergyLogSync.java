@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -22,6 +23,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import io.github.daqinshihuang.sesame.util.FileUtil;
+import io.github.daqinshihuang.sesame.util.HostLogSync;
 
 /**
  * 把支付宝侧 energy.yyyy-MM-dd.log 中与钉钉相关的能量记录同步到钉钉日志目录。
@@ -48,14 +50,29 @@ public final class DdEnergyLogSync {
     public static synchronized int sync(int keepDays) {
         File sourceDir = FileUtil.getAlipayLogDirectory();
         File targetDir = DdConfig.getLogDirectory();
-        File[] files = sourceDir.listFiles();
-        if (files == null) {
+        // Android 17 上宿主把 energy.*.log 写在私有目录：先用受控通道把增量拉回本地镜像，
+        // 否则共享目录里只有 0 字节空壳，贴贴/浇水能量对账会一条都读不到
+        HostLogSync.sync(java.util.Collections.singletonList("energy"));
+        Map<String, File> sourceFiles = new LinkedHashMap<>();
+        File[] shared = sourceDir == null ? null : sourceDir.listFiles();
+        if (shared != null) {
+            for (File file : shared) {
+                if (file != null) {
+                    sourceFiles.put(file.getName(), file);
+                }
+            }
+        }
+        // 同名时以镜像为准：降级后正本在宿主私有目录，共享目录那份只是个空壳
+        for (File file : HostLogSync.files("energy")) {
+            sourceFiles.put(file.getName(), file);
+        }
+        if (sourceFiles.isEmpty()) {
             return 0;
         }
         int keep = Math.max(0, keepDays);
         long todayStart = todayStartMillis();
         Map<String, Set<String>> linesByDate = new TreeMap<>();
-        for (File file : files) {
+        for (File file : sourceFiles.values()) {
             if (file == null || !file.isFile()) {
                 continue;
             }

@@ -135,6 +135,8 @@ public class AntFarm extends ModelTask {
      * 没到上限时只跳过当前这一个任务，继续处理下一个。
      */
     private int farmTaskBusyCount = 0;
+    /** 本轮饲料 TODO 列表里进入处理的待做任务数（不含用户黑名单项），供轮末汇总 */
+    private int feedTodoThisRun = 0;
     /** 本轮已因 102 计过数的任务：同一任务多次撞限流只算一次，不占其他任务的领奖额度 */
     private final Set<String> busyAwardTaskIdsThisRun = new HashSet<>();
     /** 单轮容忍的领奖限流次数：再高基本就是整段被风控，继续刷也只是白打接口 */
@@ -1911,16 +1913,42 @@ public class AntFarm extends ModelTask {
             Log.record("饲料任务及奖励未开启，本轮不领饲料");
             return;
         }
+        feedTodoThisRun = 0;
+        int awardOk = 0;
         if (!awardTroughFullThisRun) {
-            listFarmTask(TaskStatus.FINISHED);
+            awardOk += listFarmTask(TaskStatus.FINISHED);
         }
         // 第一趟已确认槽满时领奖必被拒，但仍要把待做任务跑掉，不能连任务一起丢掉
         int finishedNow = listFarmTask(TaskStatus.TODO);
         // 本趟刚做完的任务，奖励同步领一次；没有新完成就不重复拉列表
         if (finishedNow > 0 && !awardTroughFullThisRun) {
             TimeUtil.sleep(1000);
-            listFarmTask(TaskStatus.FINISHED);
+            awardOk += listFarmTask(TaskStatus.FINISHED);
         }
+        logFeedTaskSummary(finishedNow, awardOk);
+    }
+
+    /**
+     * 一轮饲料任务的一行汇总。
+     * <p>用户常把「单任务每日次数上限 + 服务端 102 限流 + 饲料槽已满」看成「饲料任务没做」，
+     * 实际上待做、申报、领奖是三件事。这里把三者与失败原因合并到一行，
+     * 翻日志不必再逐条拼，也能直接看出到底是没执行还是奖没领到。
+     */
+    private void logFeedTaskSummary(int finishedNow, int awardOk) {
+        if (feedTodoThisRun == 0 && finishedNow == 0 && awardOk == 0
+                && farmTaskBusyCount == 0 && !awardTroughFullThisRun) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder("饲料任务本轮汇总：待做")
+                .append(feedTodoThisRun).append("项，完成申报").append(finishedNow)
+                .append("项，领奖成功").append(awardOk).append("次");
+        if (farmTaskBusyCount > 0) {
+            sb.append("，领奖被限流(102)").append(farmTaskBusyCount).append("次");
+        }
+        if (awardTroughFullThisRun) {
+            sb.append("，饲料槽已满，剩余奖励未领取");
+        }
+        Log.record(sb.toString());
     }
 
     private boolean recordFarmGame(GameType gameType) {
@@ -2055,6 +2083,9 @@ public class AntFarm extends ModelTask {
                 }
                 if (taskStatus == TaskStatus.RECEIVED || taskStatus != Mode) {
                     continue;
+                }
+                if (Mode == TaskStatus.TODO) {
+                    feedTodoThisRun++;
                 }
                 String targetUrl = jo.optString("targetUrl", jo.optString("taskJumpUrl",
                         jo.optString("link", "")));

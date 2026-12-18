@@ -64,6 +64,12 @@ public final class ServerGuard {
     private static final long THROTTLE_COOLDOWN_MAX_MS = 120 * 60_000L;
     private static final long BUSY_COOLDOWN_MS = 30 * 60_000L;
     private static final long UNSUPPORTED_COOLDOWN_MS = 12 * 3600_000L;
+    /**
+     * 请求里没有 source 时（无法按「接口 + 调用方」细分）的 400000040 冷却。
+     * <p>日志里 AntOrchard 的切场景就是这种形态：以前 scope 为 null 时只做分类、不冷却，
+     * 同一接口被反复重试（两分钟内二十多次），既浪费请求也在抬高风控概率。
+     */
+    private static final long UNSUPPORTED_UNSCOPED_COOLDOWN_MS = 2 * 3600_000L;
     /** 验证态连续命中逐级翻倍，封顶 4 小时（验证只能人工过，重试只会继续被拦） */
     private static final long VERIFY_COOLDOWN_MAX_MS = 4 * 3600_000L;
     /** error 48 / 当前网络不可用：只停该接口 1 分钟，不参与升级，避免真断网被当成风控 */
@@ -268,10 +274,15 @@ public final class ServerGuard {
                 String scope = unsupportedScope(name, requestData);
                 if (scope != null) {
                     coolInterface(scope, now + UNSUPPORTED_COOLDOWN_MS, body);
+                } else {
+                    // 没有 source 就无法细分调用方，退化成接口级 2 小时冷却；
+                    // 不冷却的话同一接口会在同一轮里被反复重试，日志与请求量都会爆掉。
+                    coolInterface(name, now + UNSUPPORTED_UNSCOPED_COOLDOWN_MS, body);
                 }
                 if (shouldLog("unsupported:" + name, UNSUPPORTED_LOG_GAP_MS)) {
                     Log.record("🚫不支持 rpc 调用：" + name
-                            + (scope == null ? "（未识别调用方，仅跳过重试）"
+                            + (scope == null
+                            ? "（调用方未标识，2 小时内不再请求）"
                             : "（" + scopeLabel(scope) + " 调用方，12 小时内不再请求）"));
                 }
                 break;

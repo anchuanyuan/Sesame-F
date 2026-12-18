@@ -26,6 +26,8 @@ public final class HostBridge {
     private static final String ACTION_CONTROL = HOST_PACKAGE + ".sesame_f.control";
     private static final String SP_NAME = "sesame_f_host_bridge";
     private static final String KEY_TOKEN = "token";
+    /** 宿主本地 HTTP 的实际端口：8080 被占用时宿主会换备用端口，配对回包会带过来 */
+    private static final String KEY_PORT = "http_port";
     /** 配对回包的等待窗口：宿主没在跑时没必要一直挂着 receiver */
     private static final long PAIR_TIMEOUT_MS = 10_000L;
 
@@ -43,6 +45,15 @@ public final class HostBridge {
 
     public static boolean isPaired(Context context) {
         return getToken(context) != null;
+    }
+
+    /** 宿主本地 HTTP 端口；未配对或宿主未上报时返回 0，调用方回退默认 8080 */
+    public static int getPort(Context context) {
+        if (context == null) {
+            return 0;
+        }
+        int port = prefs(context).getInt(KEY_PORT, 0);
+        return port > 0 && port <= 65535 ? port : 0;
     }
 
     /**
@@ -99,6 +110,10 @@ public final class HostBridge {
                         return;
                     }
                     prefs(app).edit().putString(KEY_TOKEN, token).apply();
+                    int port = intent.getIntExtra("port", 0);
+                    if (port > 0 && port <= 65535) {
+                        prefs(app).edit().putInt(KEY_PORT, port).apply();
+                    }
                     android.util.Log.i(TAG, "paired with host");
                 } finally {
                     unregisterQuietly(app, this);

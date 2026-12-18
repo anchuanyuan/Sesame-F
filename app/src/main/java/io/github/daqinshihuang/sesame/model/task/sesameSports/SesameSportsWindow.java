@@ -107,6 +107,12 @@ public final class SesameSportsWindow {
         if (activity == null) {
             return;
         }
+        // 没有待隐形的容器时直接返回: 这是每个 Activity resume 都会走的热路径，
+        // 不该为一次永远不会生效的补丁新建 Handler 并 post 400ms 延迟任务
+        Activity hidden = lastHidden.get();
+        if (hidden == null || hidden != activity) {
+            return;
+        }
         Runnable task = () -> {
             Activity target = lastHidden.get();
             if (target != null && target == activity) {

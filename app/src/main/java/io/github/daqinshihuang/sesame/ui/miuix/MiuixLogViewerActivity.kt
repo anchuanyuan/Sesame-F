@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.daqinshihuang.sesame.util.FileUtil
+import io.github.daqinshihuang.sesame.util.HostLogSync
 import io.github.daqinshihuang.sesame.util.Log
 import io.github.daqinshihuang.sesame.util.ToastUtil
 import io.github.daqinshihuang.sesame.data.AppConfig
@@ -152,7 +153,7 @@ enum class LogType(val displayName: String) {
         get() = when (this) {
             TIETIE -> ddLogFiles("record")
             DD_RUNTIME -> ddLogFiles("runtime")
-            else -> FileUtil.getLogFiles(prefix)
+            else -> mergedLogFiles(prefix)
         }
 
     companion object {
@@ -230,6 +231,20 @@ private fun ddLogFiles(prefix: String): List<File> {
         f.isFile && f.name.startsWith("$prefix.") && f.name.endsWith(".log")
     } ?: return emptyList()
     return files.sortedBy { it.name }
+}
+
+/**
+ * 共享目录正本 + 宿主私有目录镜像。
+ * <p>Android 17 上宿主把日志写进自己的私有目录，模块 App 经 [HostLogSync] 增量拉回本地镜像；
+ * 镜像文件名与宿主侧完全一致，同名时以镜像为准（降级后共享目录里只剩 0 字节空壳），
+ * 最后按文件名排序，跨来源仍是时间序。
+ */
+private fun mergedLogFiles(prefix: String): List<File> {
+    val shared = FileUtil.getLogFiles(prefix)
+    val mirror = HostLogSync.files(prefix)
+    if (mirror.isEmpty()) return shared
+    val mirrorNames = mirror.mapTo(mutableSetOf()) { it.name }
+    return (shared.filterNot { it.name in mirrorNames } + mirror).sortedBy { it.name }
 }
 
 /**
@@ -567,12 +582,19 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
         listState.scrollToItem(0)
     }
 
+    // 宿主私有目录日志的增量拉取：内部带节流，可以在每秒的刷新循环里直接调用。
+    // 运行日志一并同步：轮次锚点要从运行日志全文里提取，别的分类页也依赖它。
+    val syncHostLogs: () -> Unit = {
+        HostLogSync.sync((currentTab.types.map { it.prefix } + LogType.RUNTIME.prefix).distinct())
+    }
+
     // 定时刷新:只读新增的字节并增量解析;有新条目才更新列表与滚动标记
     LaunchedEffect(currentTab) {
         // 首次读取:整份日志与轮次锚点都在 IO 线程解析,读完才置 loaded,
         // 中间的空列表显示「加载中」而不是「(空)」
         var lastParts: List<List<LogEntry>> = emptyList()
         val (firstParts, anchors) = withContext(Dispatchers.IO) {
+            syncHostLogs()
             currentTab.types.map { readers.getValue(it).poll(it.files) } to readRuntimeAnchors()
         }
         lastParts = firstParts
@@ -585,6 +607,7 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
                 continue
             }
             val parts = withContext(Dispatchers.IO) {
+                syncHostLogs()
                 currentTab.types.map { readers.getValue(it).poll(it.files) }
             }
             // 无新增时各读取器返回原实例:据此跳过重组(否则每秒都要重建整份列表)
@@ -837,18 +860,26 @@ fun LogScreen(activity: ComponentActivity, initialLogType: LogType, onBack: (() 
                                 }
                             },
                             onClear = {
-                                var ok = true
-                                val targets = currentTab.types.flatMap { it.files }
-                                targets.forEach { if (!FileUtil.clearFile(it)) ok = false }
-                                if (ok) {
-                                    entries = mergeLogParts(
-                                        currentTab.types.map {
-                                            readers.getValue(it).reload(it.files)
-                                        }
-                                    )
-                                    searchQuery = ""
-                                    selectedTag = null
-                                    ToastUtil.show(context, "已清空")
+                                scope.launch {
+                                    var ok = true
+                                    val types = currentTab.types
+                                    val targets = types.flatMap { it.files }
+                                    targets.forEach { if (!FileUtil.clearFile(it)) ok = false }
+                                    // 宿主私有目录里的正本也要清：只清本地镜像的话，下一轮增量拉取
+                                    // 会按「远端更长」把内容再补回来，看起来像清空失败
+                                    withContext(Dispatchers.IO) {
+                                        HostLogSync.clear(types.map { it.prefix })
+                                    }
+                                    if (ok) {
+                                        entries = mergeLogParts(
+                                            types.map {
+                                                readers.getValue(it).reload(it.files)
+                                            }
+                                        )
+                                        searchQuery = ""
+                                        selectedTag = null
+                                        ToastUtil.show(context, "已清空")
+                                    }
                                 }
                             },
                             onShare = {

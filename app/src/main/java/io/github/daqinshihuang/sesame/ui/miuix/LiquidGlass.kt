@@ -173,6 +173,15 @@ object LiquidGlass {
     val glassActive: Boolean
         get() = effectiveLevel != GlassLevel.OFF
 
+    /**
+     * 是否允许录制背景层做实时磨砂。
+     * <p>只有 API 31+ 能真正模糊；更低的版本即使录了也只能画出未模糊的整页快照，
+     * 等于每帧多录一遍列表却得不到效果。低端机同样不录——整页录制是滑动掉帧的主因，
+     * 这里用不透明的表面色换流畅（设置里的玻璃档位仍然生效，只是不再采样背景）。
+     */
+    var backdropSampling by mutableStateOf(true)
+        private set
+
     /** Monet 动态取色；默认开启（Android 12 以下无效） */
     var monetEnabled by mutableStateOf(true)
         private set
@@ -186,6 +195,14 @@ object LiquidGlass {
         Build.VERSION.SDK_INT >= 33 && runCatching { isRuntimeShaderSupported() }.getOrDefault(false)
     }
 
+    /**
+     * 是否真的走官方真玻璃管线。
+     * <p>低端机即使硬件支持也退回半透明渐变：整页模糊 + 折射的 GPU 开销会把切页/滑动拖慢，
+     * 这里按「牺牲观感保流畅」处理，设置里的档位仍然可调，只是不再启用真玻璃。
+     */
+    val realGlassSupported: Boolean
+        get() = supported && backdropSampling
+
     /** 设备是否支持 Monet 动态取色（Android 12+） */
     val monetSupported: Boolean
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
@@ -193,17 +210,26 @@ object LiquidGlass {
     fun ensureLoaded(context: Context) {
         if (loaded) return
         val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        level = if (sp.contains(KEY_LEVEL)) {
-            GlassLevel.fromCode(sp.getInt(KEY_LEVEL, GlassLevel.ENHANCED.code))
+        // 低端机默认标准档：增强档要真实折射与光照，是这些设备上最贵的一段绘制
+        val defaultLevel = if (io.github.daqinshihuang.sesame.util.DevicePerf.isLowEnd(context)) {
+            GlassLevel.STANDARD
         } else {
-            // 旧版只有开/关：开 → 增强档（低版本会自动降为标准），关 → 关闭档
-            val migrated = if (sp.getBoolean(KEY_ENABLED, true)) GlassLevel.ENHANCED else GlassLevel.OFF
+            GlassLevel.ENHANCED
+        }
+        level = if (sp.contains(KEY_LEVEL)) {
+            GlassLevel.fromCode(sp.getInt(KEY_LEVEL, defaultLevel.code))
+        } else {
+            // 旧版只有开/关：开 → 默认档（低版本会自动降为标准），关 → 关闭档
+            val migrated = if (sp.getBoolean(KEY_ENABLED, true)) defaultLevel else GlassLevel.OFF
             sp.edit().putInt(KEY_LEVEL, migrated.code).apply()
             migrated
         }
         monetEnabled = sp.getBoolean(KEY_MONET, true)
         refraction = GlassRefraction.fromCode(sp.getInt(KEY_REFRACTION, GlassRefraction.MEDIUM.code))
         floatingNavEnabled = sp.getBoolean(KEY_FLOATING_NAV, true)
+        // 低版本没有真实的背景模糊、低端机录整页会掉帧：这两种情况都不再采样背景
+        backdropSampling = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && !io.github.daqinshihuang.sesame.util.DevicePerf.isLowEnd(context)
         loaded = true
     }
 
@@ -318,7 +344,7 @@ fun GlassCardColumn(
     val level = LiquidGlass.effectiveLevel
     val glass = level != GlassLevel.OFF
     val backdrop = LocalLiquidGlassBackdrop.current
-    val realGlass = glass && backdrop != null && LiquidGlass.supported
+    val realGlass = glass && backdrop != null && LiquidGlass.realGlassSupported
     val spec = LiquidGlass.cardSpec(level)
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.35f
@@ -619,7 +645,7 @@ fun FloatingGlassNavBar(
     val scheme = MiuixTheme.colorScheme
     val level = LiquidGlass.effectiveLevel
     val glass = level != GlassLevel.OFF
-    val realGlass = glass && backdrop != null && LiquidGlass.supported
+    val realGlass = glass && backdrop != null && LiquidGlass.realGlassSupported
     val darkGlass = scheme.surface.luminance() < 0.35f
     val glassBase = LiquidGlass.glassSurface(darkGlass)
     val shape = remember { RoundedCornerShape(percent = 50) }
@@ -933,7 +959,7 @@ private fun DropletOverlay(
     val vInset = with(density) { GlassSpringSpec.CAPSULE_V_INSET_DP.dp.toPx() }
     val dropletW = tabWidth - hInset * 2f
     val dropletH = rowSize.height.toFloat() - vInset * 2f
-    val realGlass = glass && backdrop != null && LiquidGlass.supported
+    val realGlass = glass && backdrop != null && LiquidGlass.realGlassSupported
     // 交互光斑：把栏内的手指位置换算成胶囊内的横向坐标；无按压时落在胶囊中心
     val highlightLocalX = highlightX?.let { x ->
         x - (rowPosInBar.x + tabWidth * (state.position + 0.5f) - dropletW / 2f)
@@ -1108,7 +1134,7 @@ fun GlassCapsule(
     val backdrop = LocalLiquidGlassBackdrop.current
     val scheme = MiuixTheme.colorScheme
     val dark = scheme.surface.luminance() < 0.35f
-    val realGlass = level != GlassLevel.OFF && backdrop != null && LiquidGlass.supported
+    val realGlass = level != GlassLevel.OFF && backdrop != null && LiquidGlass.realGlassSupported
     val canRefract = level == GlassLevel.ENHANCED
     val shape = remember { RoundedCornerShape(percent = 50) }
 

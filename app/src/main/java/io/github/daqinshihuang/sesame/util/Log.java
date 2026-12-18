@@ -67,14 +67,32 @@ public class Log {
     /** 通用运行日志（不在模块上下文时使用），tag 为 RUNTIME */
     private static final Logger runtimeLogger = XLog.tag("RUNTIME").printers(RUNTIME_FILE_PRINTER).build();
 
-    /** 总记录：汇总各模块的结果型短句，技术过程、报文和堆栈不写入。 */
-    private static final Printer TOTAL_FILE_PRINTER = new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-            .fileNameGenerator(new CustomDateFileNameGenerator("total"))
-            .backupStrategy(new NeverBackupStrategy())
-            .cleanStrategy(new NeverCleanStrategy())
-            .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-            .build();
-    private static final Logger totalLogger = XLog.tag("TOTAL").printers(TOTAL_FILE_PRINTER).build();
+    /**
+     * 总记录：汇总各模块的结果型短句，技术过程、报文和堆栈不写入。
+     * <p>延迟创建：每个 FilePrinter 都会建自己的后台线程并扫一次日志目录，宿主冷启动时
+     * 一次性建 8 个打印机会明显拖慢首屏；只有真正写这一类日志时才按需创建。
+     */
+    private static volatile Logger totalLogger;
+
+    private static Logger totalLogger() {
+        Logger logger = totalLogger;
+        if (logger == null) {
+            synchronized (Log.class) {
+                logger = totalLogger;
+                if (logger == null) {
+                    Printer printer = new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
+                            .fileNameGenerator(new CustomDateFileNameGenerator("total"))
+                            .backupStrategy(new NeverBackupStrategy())
+                            .cleanStrategy(new NeverCleanStrategy())
+                            .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
+                            .build();
+                    logger = XLog.tag("TOTAL").printers(printer).build();
+                    totalLogger = logger;
+                }
+            }
+        }
+        return logger;
+    }
 
     /** 仅好友等仍需独立文件的模块记录：module-<GROUP>.<segment>.log */
     private static final Map<String, Logger> MODULE_FILE_LOGGERS = new ConcurrentHashMap<>();
@@ -104,7 +122,7 @@ public class Log {
 
     private static void writeTotalLog(String msg) {
         if (io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.isModuleLogEnabled("TOTAL")) {
-            totalLogger.i(msg);
+            totalLogger().i(msg);
         }
     }
 
@@ -244,62 +262,60 @@ public class Log {
         }
     }
 
-    private static final Logger debugLogger = XLog.tag("DEBUG").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("debug"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    /** 按需创建的分类日志打印器；键为文件名前缀（debug/forest/…） */
+    private static final Map<String, Logger> CATEGORY_LOGGERS = new ConcurrentHashMap<>();
 
-    private static final Logger forestLogger = XLog.tag("FOREST").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("forest"))
+    /**
+     * 分类日志打印器：首次真正写入时才创建。
+     * <p>8 个分类各建一个 FilePrinter 会各起一条后台线程并各扫一次目录，
+     * 全部放在类加载阶段会让宿主冷启动白付这份开销。
+     */
+    private static Logger categoryLogger(String name, String tag) {
+        Logger logger = CATEGORY_LOGGERS.get(name);
+        if (logger == null) {
+            Printer printer = new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
+                    .fileNameGenerator(new CustomDateFileNameGenerator(name))
                     .backupStrategy(new NeverBackupStrategy())
                     .cleanStrategy(new NeverCleanStrategy())
                     .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+                    .build();
+            logger = XLog.tag(tag).printers(printer).build();
+            Logger previous = CATEGORY_LOGGERS.putIfAbsent(name, logger);
+            if (previous != null) {
+                logger = previous;
+            }
+        }
+        return logger;
+    }
 
-    private static final Logger goldenBeansLogger = XLog.tag("GOLDENBEANS").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("goldenbeans"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    private static Logger debugLogger() {
+        return categoryLogger("debug", "DEBUG");
+    }
 
-    private static final Logger farmLogger = XLog.tag("FARM").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("farm"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    private static Logger forestLogger() {
+        return categoryLogger("forest", "FOREST");
+    }
 
-    private static final Logger otherLogger = XLog.tag("OTHER").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("other"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    private static Logger goldenBeansLogger() {
+        return categoryLogger("goldenbeans", "GOLDENBEANS");
+    }
+
+    private static Logger farmLogger() {
+        return categoryLogger("farm", "FARM");
+    }
+
+    private static Logger otherLogger() {
+        return categoryLogger("other", "OTHER");
+    }
 
     /** 信息记录：模块一轮结束时的摘要、统计概况等单独落到 info 文件。 */
-    private static final Logger infoLogger = XLog.tag("INFO").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("info"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    private static Logger infoLogger() {
+        return categoryLogger("info", "INFO");
+    }
 
-    private static final Logger errorLogger = XLog.tag("ERROR").printers(
-            new FilePrinter.Builder(FileUtil.LOG_DIRECTORY_FILE.getPath())
-                    .fileNameGenerator(new CustomDateFileNameGenerator("error"))
-                    .backupStrategy(new NeverBackupStrategy())
-                    .cleanStrategy(new NeverCleanStrategy())
-                    .flattener(new PatternFlattener("{d HH:mm:ss.SSS} {t}: {m}"))
-                    .build()).build();
+    private static Logger errorLogger() {
+        return categoryLogger("error", "ERROR");
+    }
 
     /**
      * 当前账号简称（账号1、账号2…），由 {@code UserIdMap} 在 uid 变化时写入；未知时为 null。
@@ -451,7 +467,7 @@ public class Log {
         if (!io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableInfoLog()) {
             return;
         }
-        infoLogger.i(withUser(s));
+        infoLogger().i(withUser(s));
     }
 
     /** 本线程在「代际作废」期间被静音的错误日志条数 */
@@ -491,7 +507,7 @@ public class Log {
         }
         String msg = withUser(s);
         if (toError) {
-            errorLogger.i(msg);
+            errorLogger().i(msg);
         }
         if (toRuntime) {
             runtimeLoggerOf(MODULE_TAG.get()).i(msg);
@@ -570,22 +586,22 @@ public class Log {
         countModuleLog();
         // 森林日志里出现封禁提示时，立即触发本轮封禁跳过策略；无论森林记录开关是否开启都要检测。
         io.github.daqinshihuang.sesame.model.base.TaskCommon.checkForestRestrict(s);
-        writeTaggedLog(s, "FOREST", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableForestLog(), forestLogger);
+        writeTaggedLog(s, "FOREST", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableForestLog(), forestLogger());
     }
 
     public static void goldenBeans(String s) {
         countModuleLog();
-        writeModuleLog(s, io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableGoldenBeansLog(), goldenBeansLogger);
+        writeModuleLog(s, io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableGoldenBeansLog(), goldenBeansLogger());
     }
 
     public static void farm(String s) {
         countModuleLog();
-        writeTaggedLog(s, "FARM", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableFarmLog(), farmLogger);
+        writeTaggedLog(s, "FARM", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableFarmLog(), farmLogger());
     }
 
     public static void other(String s) {
         countModuleLog();
-        writeTaggedLog(s, "OTHER", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableOtherLog(), otherLogger);
+        writeTaggedLog(s, "OTHER", io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableOtherLog(), otherLogger());
     }
 
     /**
@@ -631,7 +647,7 @@ public class Log {
         if (!io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getEnableDebugLog()) {
             return;
         }
-        debugLogger.d(withUser(s));
+        debugLogger().d(withUser(s));
     }
 
     /** 详细过程日志：仅在开启「运行日志」时落盘，避免把分类页刷成长文本。 */
@@ -652,7 +668,7 @@ public class Log {
                     || (Boolean.TRUE.equals(io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getGameAutoCapture())
                     && Boolean.TRUE.equals(io.github.daqinshihuang.sesame.data.AppConfig.INSTANCE.getGameCaptureActive()));
             if (enabled) {
-                debugLogger.d(withUser(s));
+                debugLogger().d(withUser(s));
             }
         } catch (Throwable ignored) {
         }
@@ -671,6 +687,9 @@ public class Log {
         if (t instanceof TaskCancelledException) {
             return;
         }
+        if (logBlankResponseParse(t)) {
+            return;
+        }
         writeError(android.util.Log.getStackTraceString(t));
     }
 
@@ -678,7 +697,41 @@ public class Log {
         if (t instanceof TaskCancelledException) {
             return;
         }
+        if (logBlankResponseParse(t)) {
+            return;
+        }
         writeError(tag + ", " + android.util.Log.getStackTraceString(t));
+    }
+
+    /**
+     * RPC 超时/离线/代际作废时回包为 null，调用方直接 {@code new JSONObject(回包)} 会抛空指针。
+     * <p>这是「无响应」的数据问题而不是代码缺陷：只在运行日志留一行（带首个业务栈帧），
+     * 不写异常日志的整段堆栈，避免一次断网就把异常页刷满同一类堆栈。
+     *
+     * @return true 表示已按「回包为空」记录，调用方不再打印堆栈
+     */
+    private static boolean logBlankResponseParse(Throwable t) {
+        if (!(t instanceof NullPointerException)) {
+            return false;
+        }
+        StackTraceElement[] frames = t.getStackTrace();
+        if (frames.length == 0) {
+            return false;
+        }
+        String top = frames[0].getClassName();
+        if (top == null || !(top.startsWith("org.json.JSONObject") || top.startsWith("org.json.JSONTokener"))) {
+            return false;
+        }
+        String where = "";
+        for (StackTraceElement frame : frames) {
+            String name = frame.getClassName();
+            if (name != null && name.startsWith("io.github.daqinshihuang.sesame")) {
+                where = "（" + name.substring(name.lastIndexOf('.') + 1) + ":" + frame.getLineNumber() + "）";
+                break;
+            }
+        }
+        record("RPC 无响应（超时或网络不可用），跳过本次回包解析" + where);
+        return true;
     }
 
     /**
@@ -692,6 +745,9 @@ public class Log {
      */
     public static void err(String tag, String msg, Throwable t) {
         if (t instanceof TaskCancelledException) {
+            return;
+        }
+        if (logBlankResponseParse(t)) {
             return;
         }
         writeError(tag + ", " + msg + "\n" + android.util.Log.getStackTraceString(t));

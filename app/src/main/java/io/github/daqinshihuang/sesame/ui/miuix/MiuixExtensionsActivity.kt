@@ -140,6 +140,11 @@ fun ExtensionsScreen(activity: MiuixExtensionsActivity) {
                     title = "清空光盘行动图片",
                     onClick = { showDishDialog = true }
                 )
+                ArrowPreference(
+                    title = "配置云备份",
+                    summary = "WebDAV 每日自动备份任务配置、能量统计、趋势历史到自己的网盘",
+                    onClick = { context.startActivity(Intent(context, MiuixCloudBackupActivity::class.java)) }
+                )
             }
 
             if (showDishDialog) {

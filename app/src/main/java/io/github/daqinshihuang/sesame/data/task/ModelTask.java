@@ -231,7 +231,8 @@ public abstract class ModelTask extends Model {
             try {
                 task.run();
             } catch (TaskCancelledException e) {
-                Log.record(task.getName() + "⏹代际已作废，本轮提前结束");
+                // 作废/限停的原因各不相同（换号、重载、服务端限流、要求验证），原样带出来便于排障
+                Log.record(task.getName() + "⏹" + e.getMessage() + "，本轮提前结束");
             } catch (Throwable e) {
                 // 未知错误（含 Error）也只结束本模型本轮，绝不能把错误抛出线程导致后续收尾失真
                 Log.printStackTrace(e);

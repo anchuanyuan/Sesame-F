@@ -1,5 +1,6 @@
 package io.github.daqinshihuang.sesame.dingtalk;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -24,8 +25,13 @@ public class DdStatistics {
 
     private static volatile boolean loaded;
 
+    // JSON 键必须写死：这三层结构跨版本共享同一个文件，一旦被 R8 改名，
+    // 新版本写出的键与旧文件对不上，历史累计就只能从 0 重新开始。
+    @JsonProperty("year")
     private TimeStatistics year = new TimeStatistics();
+    @JsonProperty("month")
     private TimeStatistics month = new TimeStatistics();
+    @JsonProperty("day")
     private TimeStatistics day = new TimeStatistics();
 
     /** 供 Kotlin（首页统计卡）直接调用：Kotlin 编译器不跑 Lombok，看不到 @Data 生成的 getter */
@@ -217,8 +223,14 @@ public class DdStatistics {
 
     @Data
     public static class TimeStatistics {
+        @JsonProperty("time")
         int time;
-        int sent, received, watering;
+        @JsonProperty("sent")
+        int sent;
+        @JsonProperty("received")
+        int received;
+        @JsonProperty("watering")
+        int watering;
 
         public TimeStatistics() {
         }
