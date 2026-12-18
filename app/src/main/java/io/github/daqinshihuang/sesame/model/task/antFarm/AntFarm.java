@@ -59,6 +59,9 @@ public class AntFarm extends ModelTask {
     private static final String FLAG_HIRE_NPC_DONE = "antFarm::hireNpcDone::";
     /** 未识别 NPC 的字段明细每天只打一次，避免每轮刷屏 */
     private static final String FLAG_NPC_UNKNOWN_LOGGED = "antFarm::npcUnknownLogged";
+    /** 雇佣跳过提示：农场满不空位、自家小鸡不在吃，这两条每轮都会命中，每天各提醒一次免得刷屏 */
+    private static final String FLAG_HIRE_SKIP_FULL = "antFarm::hireSkipFull";
+    private static final String FLAG_HIRE_SKIP_NOT_EATING = "antFarm::hireSkipNotEating";
 
     /**
      * 喂鸡「使用美食」：当天被服务端判定"食谱未配置"的菜品标记前缀（后接 cuisineId）。
@@ -4361,12 +4364,29 @@ public class AntFarm extends ModelTask {
     /* 雇佣好友小鸡 */
     private void hireAnimal() {
         try {
+            // 配置自相矛盾时先说清楚：动作选了「雇佣已选好友」，好友名单却是空的，
+            // 下面遍历时一个都匹配不上、静默结束，用户只会看到开关打开了却没有任何动静。
+            Set<String> hireSelected = hireAnimalList.getValue();
+            if (hireAnimalType.getValue() == HireAnimalType.HIRE && (hireSelected == null || hireSelected.isEmpty())) {
+                Log.farm("雇佣小鸡⚠️动作是「雇佣已选好友」但好友名单为空，一个也雇不到；请改选「雇佣未选好友」或添加好友");
+                return;
+            }
             syncAnimalStatus(ownerFarmId);
             if (!AnimalFeedStatus.EATING.name().equals(ownerAnimal.animalFeedStatus)) {
+                // 自家小鸡不在吃就不雇（雇来也没法一起干活），这是常态不是异常，每天提示一次即可
+                if (!Status.hasFlagToday(FLAG_HIRE_SKIP_NOT_EATING)) {
+                    Status.flagToday(FLAG_HIRE_SKIP_NOT_EATING);
+                    Log.farm("雇佣小鸡⏭️跳过[自家小鸡状态" + ownerAnimal.animalFeedStatus + "，不在吃就不雇]");
+                }
                 return;
             }
             int count = 3 - animals.length;
             if (count <= 0) {
+                // 满员同样每轮都会命中，每天提示一次，避免一天几十轮把日志刷满
+                if (!Status.hasFlagToday(FLAG_HIRE_SKIP_FULL)) {
+                    Status.flagToday(FLAG_HIRE_SKIP_FULL);
+                    Log.farm("雇佣小鸡⏭️跳过[农场已满" + animals.length + "/3，等别人家小鸡走了再补]");
+                }
                 return;
             }
             Log.farm("雇佣小鸡👷[当前可雇佣小鸡数量:" + count + "只]");
