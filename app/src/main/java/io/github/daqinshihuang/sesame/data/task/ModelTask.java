@@ -104,15 +104,27 @@ public abstract class ModelTask extends Model {
     }
 
     /** 静默看门狗阈值：模块这段时间没有任何 RPC/活动即判定卡死并 interrupt */
-    private static final long SILENCE_TIMEOUT_MS = 10 * 60_000L;
+    private static final long SILENCE_TIMEOUT_MS = 6 * 60_000L;
+    /** 静默告警阈值：超过一半阈值就先记一条，便于观察看门狗确实在工作 */
+    private static final long SILENCE_WARN_MS = 3 * 60_000L;
     /** 看门狗扫描间隔 */
     private static final long WATCHDOG_SCAN_INTERVAL_MS = 60_000L;
     /** 正在运行的模型 → 最近活动时刻；看门狗据此判断静默 */
     private static final Map<ModelTask, Long> ACTIVE_TASKS = new ConcurrentHashMap<>();
 
-    /** 任务线程每次 RPC 完成或打日志时刷新；由 RpcStats.onRpc 等调用 */
+    /** 上一次看门狗扫描时刻：用于识别「扫描间隔远大于设定值」= 进程期间被系统冻结 */
+    private static volatile long lastWatchdogScanAt = 0L;
+
+    /** 任务线程每次 RPC 完成时刷新活动时刻；由 RpcStats.onRpc 调用。
+     *  <p>必须判空：RPC 可能由模块的子线程发起（游戏上报、好友操作等），这些线程没有绑定
+     *  {@link #CURRENT_TASK}。直接 computeIfPresent(null, …) 会抛 NPE，并从 RpcStats.onRpc
+     *  的 finally 冒出去覆盖 RPC 的正常返回值，把「请求成功」变成异常。 */
     public static void touchActivity() {
-        ACTIVE_TASKS.computeIfPresent(currentTask(), (k, v) -> System.currentTimeMillis());
+        ModelTask task = CURRENT_TASK.get();
+        if (task == null) {
+            return;
+        }
+        ACTIVE_TASKS.computeIfPresent(task, (k, v) -> System.currentTimeMillis());
     }
 
     private static final ThreadLocal<ModelTask> CURRENT_TASK = new ThreadLocal<>();
@@ -131,9 +143,31 @@ public abstract class ModelTask extends Model {
                 try {
                     Thread.sleep(WATCHDOG_SCAN_INTERVAL_MS);
                     long now = System.currentTimeMillis();
+                    // 扫描间隔本该约等于 WATCHDOG_SCAN_INTERVAL_MS。若远大于它，说明本线程
+                    // 在两次扫描之间被系统挂起了——Android/ColorOS 把后台进程整体冻结在内核
+                    // do_freezer_trap 里，任务线程与看门狗一起停摆，外部看到的就是「执行到一半
+                    // 没有任何日志，几十分钟后又自己动了」。这种停摆代码层无法自救，必须让用户
+                    // 知道去改系统设置，否则永远会以为是模块卡死。
+                    long previousScan = lastWatchdogScanAt;
+                    lastWatchdogScanAt = now;
+                    if (previousScan > 0) {
+                        long scanGap = now - previousScan;
+                        if (scanGap > WATCHDOG_SCAN_INTERVAL_MS * 2) {
+                            Log.record("🧊后台冻结#进程被系统挂起约" + (scanGap / 60_000L)
+                                    + "分钟，期间任务全部暂停。请把支付宝设为「允许后台活动/无限制」，"
+                                    + "或在任务执行期间保持亮屏");
+                        }
+                    }
+                    if (!ACTIVE_TASKS.isEmpty()) {
+                        Log.i("SilenceWatchdog", "扫描活跃任务 " + ACTIVE_TASKS.size() + " 个");
+                    }
                     for (Map.Entry<ModelTask, Long> e : ACTIVE_TASKS.entrySet()) {
                         ModelTask task = e.getKey();
                         long silent = now - e.getValue();
+                        if (silent > SILENCE_WARN_MS && silent <= SILENCE_TIMEOUT_MS) {
+                            Log.i("SilenceWatchdog", task.getName() + " 已静默 " + (silent / 60_000L)
+                                    + " 分钟（" + (SILENCE_TIMEOUT_MS / 60_000L) + " 分钟强制中断）");
+                        }
                         if (silent > SILENCE_TIMEOUT_MS) {
                             Log.record("⏱看门狗：" + task.getName() + "已静默 "
                                     + (silent / 60_000L) + " 分钟，强制中断本轮");
